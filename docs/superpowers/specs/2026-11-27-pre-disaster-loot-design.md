@@ -4,6 +4,7 @@
 修订：v1.1——builder 审阅后补掉落持久化与场景门槛的反汇编取证、掉落失败改为留在原处、版本基线说明。
 修订：v1.2（2026-11-28）——**弃用全部 Harmony 补丁**。起因是当天实机启动必崩：一份取证报告把它归因于本 mod 的补丁与 CabinetEverywhere 叠加，本版据此先把补丁全部拿掉；随后的对照启动证明触发者是 TrapPickup（CabinetEverywhere + TrapPickup 在场即崩，与本 mod 是否挂补丁无关，见 §4.2）。零补丁方案保留为加固措施：借用游戏自带的脚边批量标志、容器走官方整包搬运、页面请求由 C# 轮询。§4.2、§8、§10、§11、§14、§16 已按 v1.2 改写。
 修订：v1.3（2026-11-28）——**新增家具试用奖励代领**。起因：实机发现装修公司沙发「休息一会」的水果硬糖、飞镖盘「试玩」的可乐、笔记本样品「试用」的材料，一键拾取拿不到；取证确认它们不是容器里的实物，是交互动作完成时奖励集直接发进背包的（§3.6）。作者指示解决，按「只发奖励集、不执行动作」实现。§1、§2、§3、§4.3、§6、§7、§9、§10、§11、§12、§16、附录 A 已按 v1.3 改写。
+修订：v1.4（2026-11-28）——**按钮改为图标按钮并换位置**。作者指示：不再放在左下 `.action-row` 的文字按钮，改为官方同款图标方块按钮，放到左侧竖排图标列最上方（「查看囤货备忘」之上）。§3.1、§4.1、§9、§12、§14 已按 v1.4 改写。
 依据：gamekb `2026-11-19_new`（dump.cs 行号、反汇编二进制）与 `2026-11-12_26615062`（tables / webui 镜像）。
 版本基线：本机游戏已是 build 26943964（2026-11-26，interop 已重生），比上述快照新；`CoreUI0.html` / `webui-core.js` / `Root.html` 与本机一致，文档用到的成员名在本机 interop 里都在。表数据无法离线核对，相关事实以实机扫描日志复核（§12）。【取舍：开工前不跑全量 gamekb 同步——那需要启动游戏采表，走不走由作者定】
 
@@ -48,6 +49,7 @@
 ### 3.1 页面与通道
 - 灾前 HUD = `UI/CoreUI0/CoreUI0.html`，page id `CoreUI0`。玩家身处灾前各地图时显示的就是它（mapId 2/3/5/9/10 的商店到达旁白在此页渲染；「回家」按钮也在此页）。此点为推断：dump 无方法体，依据是旁白目标地图与「回家」按钮都落在 CoreUI0。
 - 左下操作栏：`.bottom-left > .action-row`，官方按钮为「完成准备」（`ui-btn text-btn interactive-btn`）、「回家」「手机」（`ui-btn icon-sq interactive-btn`），`CoreUI0.html:1745-1790`。「回家」由 `v-show="state.goHomeActive"` 控制显隐。
+- 左下竖排图标列（v1.4）：`.bottom-left > .vertical-tools`，三个官方按钮「查看囤货备忘」「地图」「背包」都是 `ui-btn icon-sq interactive-btn`（55×55，内联 SVG `.icon-svg`，1em = 24px，`fill: currentColor`），提示为 `.btn-tooltip.btn-tooltip--right`（出现在按钮右侧，`pointer-events: none`）；本机 `CoreUI0.html:1696-1744`。`.bottom-left` 与三个子项全部用 `v-show`，DOM 结构稳定，可安全插入。
 - 点击穿透：CoreUI0 调用了 `core.clickThrough.start()`，`webui-core.js:121-205` 的选择器为 `.unity-interactive, button, input, select, a, [data-interactive]`，`MutationObserver` 监听 body 的 childList / style / class 变化后 100 ms 防抖重报；`pointer-events:none`、隐藏、disabled 的元素不计入。
 - JS → C#：页面 `window.parent.postMessage({type, data, sourcePageId:'CoreUI0'})` → `Root.html:423-437` 无条件中继为 vuplex 协议 → `WebUIVm.HandleCallback(string messageType, string jsonData)`（dump.cs:257460，虚方法、全 VM 无重写）。注意 `data` 为 `undefined` 时 Root 直接丢弃，必须带 `data`。HandleCallback 拿不到 pageId，只能靠全局唯一的 messageType 区分。
 - C# → JS：`ReduxUISystem.Instance.GetWebUILayer().canvasWebViewPrefab.WebView.ExecuteJavaScript(...)`，进 `document.getElementById('CoreUI0').contentWindow` 调页面全局函数（`PreDisasterSpeed/.../Injector.cs:30-56`）。
@@ -101,7 +103,7 @@
 ### 4.1 UI 落点与通道
 | 方案 | 取舍 | 结论 |
 |---|---|---|
-| 注入 CoreUI0 官方页（page.js；页面请求由 C# 轮询取得） | 沿用 PreDisasterSpeed 的注入骨架，按钮与官方同排同款；依赖官方 `.action-row` 结构。v1.2：桥不挂 Harmony（原因见 §4.2） | **选**（作者定 Q9） |
+| 注入 CoreUI0 官方页（page.js；页面请求由 C# 轮询取得） | 沿用 PreDisasterSpeed 的注入骨架，按钮与官方竖排图标按钮同款；依赖官方 `.vertical-tools` 结构（v1.4，原为 `.action-row`）。v1.2：桥不挂 Harmony（原因见 §4.2） | **选**（作者定 Q9） |
 | 整页自带（mod 内嵌 HTML 新开 iframe） | 不寄生官方 DOM，但套件 16 个 mod 无一先例，点击穿透、层级、生命周期全要自己踩 | 弃 |
 | 挂在选图页（「前往并自动拾取」） | 选图页点前往即关闭，与「进图后点击」不符 | 弃（作者定 Q9） |
 
@@ -209,9 +211,9 @@
 
 ## 9. UI 与交互（作者定 Q6 / Q9 / Q15）
 
-全部元素注入 CoreUI0 iframe 内，视觉沿用 CoreUI0 官方按钮类与设计语言。实现 page.js 的视觉部分前先走 `ui-ux-pro-max`（作者全局约定），以其结论为准，但**按钮必须使用官方 `ui-btn text-btn interactive-btn` 类**以保持与「完成准备」同款。
+全部元素注入 CoreUI0 iframe 内，视觉沿用 CoreUI0 官方按钮类与设计语言。实现 page.js 的视觉部分前先走 `ui-ux-pro-max`（作者全局约定），以其结论为准，按钮使用官方竖排图标按钮同款的 `ui-btn icon-sq interactive-btn` 类（v1.4；v1.0–v1.3 为与「完成准备」同款的 `ui-btn text-btn interactive-btn`）。
 
-- **按钮**：文字「一键拾取」，包在 `.tooltip-wrapper` 里，插入 `.action-row`——排在官方按钮之后；若已存在 PreDisasterSpeed 的 `#pdsSpeed` 则插在它之前。默认隐藏，C# 推 `on` 时显示。悬停 tooltip：「拾取本商店地上和容器中的全部免费物品，并领取家具试用奖励」。规划模式（`.bottom-left` 被官方隐藏）下自然不可见。
+- **按钮**：图标方块按钮（v1.4，作者指示换位置并图标化）：`ui-btn icon-sq interactive-btn`，内联 Material Icons `move_to_inbox`（托盘 + 下箭头，取自官方仓库原文），`aria-label="一键拾取"`；包在 `.tooltip-wrapper` 里，插在 `.bottom-left > .vertical-tools` 的最上方——「查看囤货备忘」之上，与它同列同款（55×55、间距 15px）。默认隐藏，C# 推 `on` 时显示。悬停 tooltip（官方 `btn-tooltip btn-tooltip--right`，出现在按钮右侧）：「拾取本商店地上和容器中的全部免费物品，并领取家具试用奖励」。规划模式（`.bottom-left` 被官方隐藏）下自然不可见。
 - **点击**：页面写下 scan 请求（`window.__pdlReq`），C# 最迟 0.1 s 内轮询到 → 扫描 → 回 `__pdlAsk`（弹确认）或 `__pdlToast`（没有可拾取的物品）。
 - **确认框**：居中卡片 + 全屏半透明遮罩；遮罩带 `data-interactive`（进入点击穿透矩形，点击不会漏到游戏世界），点遮罩 = 取消。正文两段文案：
   - 有购物车：「将拾取本商店内地上和所有容器中的物品（不含需要花钱的商品）。背包和购物车都放不下的，会掉在脚下。」
@@ -268,7 +270,7 @@ C# → JS（`ExecuteJavaScript` 进 CoreUI0 iframe 调页面全局函数）：
 1. 构建：`E:/Game/Mod/survivallog-mods/sdk/dotnet/dotnet.exe build <工程目录> -c Release`，判退出码（禁管道）。
 2. 部署：游戏关闭时把 dll 拷到 `<游戏>\BepInEx\plugins\`；`powershell Start-Process 'steam://rungameid/4164790'` 启动。
 3. 实机清单（写入 `VERIFY.md`，作者执行）：
-   - 家里 / 卧室 / 地下室：按钮不出现。进特价超市：约 2 秒内出现，位置在「完成准备 / 回家」同排、倍速条之前，样式同款。
+   - 家里 / 卧室 / 地下室：按钮不出现。进特价超市：约 2 秒内出现，位置在左侧竖排图标列最上方（「查看囤货备忘」之上），与官方图标按钮同列同款，悬停出右侧 tooltip（v1.4）。
    - 无可拾取物品时点击：只出「没有可拾取的物品」。有物品时点击：弹确认，文案按有无购物车正确切换；点遮罩 / 取消不执行。
    - 确认后：地上与容器物品进背包；背包满后进购物车（已购车）；再满的掉在脚下。开背包 / 购物车页核对数量，容器与地面清空。
    - 巨型冷冻柜（非卖品）内 16 件被取走，重新打开仍显示上锁外观（锁标志已恢复）。
@@ -298,7 +300,7 @@ C# → JS（`ExecuteJavaScript` 进 CoreUI0 iframe 调页面全局函数）：
 
 | 风险 | 处置 |
 |---|---|
-| 游戏更新改了 `.action-row` 结构 | 挂载兜底链 `.action-row` → `.bottom-left`；都找不到则按钮不出现，日志一次性 warning |
+| 游戏更新改了 `.vertical-tools` 结构 | 挂载兜底链 `.vertical-tools` → `.bottom-left` 开头；都找不到则按钮不出现，日志一次性 warning（v1.4） |
 | 批量标志读写失败 | 不置位即等同不合并（功能不变、可能变慢），恢复放在 `finally` |
 | 执行中抛异常 | 整体 `try/finally` 保证出窗与恢复锁标志；结果按已发生的计数推送 |
 | 官方 VM 收到未知 messageType | PreDisasterSpeed 的 `PDS_SPEED` 生产在役，原方法内官方丢弃未绑定事件 |
@@ -328,7 +330,7 @@ C# → JS（`ExecuteJavaScript` 进 CoreUI0 iframe 调页面全局函数）：
 - `Config_Furniture`：`BagId`、`FurnitureFunc`；`Config_FurnitureFunc` 行 6 / 53
 - v1.3 试用奖励：`RewardSetManager.ExecuteRewardSet`（11 参）；`ConditionSetManager.CheckConditionSet`；`GameTimeManager.GetTotalSeconds`；`BattleLogicWorld._ConditionSetManager`、`_RewardSetManager`；`AgentTools.GetAgentComponent<FurnitureFuncCDComponent>` 与其 `GetDailyUsageDict` / `GetCDDict` / `UpdateDailyUsage` / `UpdateCD`；`ConfigManager.Get_Config_FurnitureFunc` / `Get_Config_RewardSet`；`Config_FurnitureFunc.{FuncType, RewardSetId, ConditionSetId, VisibilityConditionSetId, DailyMax, FunCD, BtnName_Local}`；`Config_RewardSet` 的物品字段与副作用字段
 - `VehicleConfig`：`HasVehicle`、`TrunkOwnerId`、`GetTrunkBagId`
-- WebUI：`CoreUI0` 页 `.action-row`；`webui-core.js` clickThrough 选择器
+- WebUI：`CoreUI0` 页 `.bottom-left > .vertical-tools`（v1.4，原为 `.action-row`）、`.icon-svg`、`.btn-tooltip--right`；`webui-core.js` clickThrough 选择器
 
 ---
 
@@ -349,3 +351,4 @@ C# → JS（`ExecuteJavaScript` 进 CoreUI0 iframe 调页面全局函数）：
 | 配置页 | ModCenter 仅启停 |
 | 结算风险 | 若免费物品进购物车后被结账算钱，改为不进购物车直接掉脚下 |
 | 试用奖励（2026-11-28 追加） | 家具交互给的物品一并领取；只发奖励集、不执行动作；带花钱 / 标签 / 剧情 / 解锁等副作用的不领；次数按家具实例记，与手动交互共用 |
+| 按钮位置（2026-11-28 追加） | 改为官方同款图标方块按钮，放到左侧竖排图标列最上方（「查看囤货备忘」之上），不再与「完成准备 / 回家」同排 |

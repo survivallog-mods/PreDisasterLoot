@@ -51,7 +51,7 @@ C# → 页面：`ExecuteJavaScript` 进 `#CoreUI0` 的 `contentWindow` 调页面
 
 - 页面守卫 `window.__PdlInstalled`；页面被游戏重建后由 2 s 巡检重装。安装回执返回 2（本轮新装）时重置状态签名，下一拍强制重推；page.js 记住最近一次 `on`，挂载成功时立即套用。
 - 请求在 `PdlTicker.Update` 里执行（主线程、不在 WebView 回调栈内）。
-- 按钮插在 CoreUI0 `.action-row`，有 `#pdsSpeed` 时插在它前面。
+- 按钮是官方同款图标方块按钮（`ui-btn icon-sq interactive-btn`，55×55，内联 Material Icons `move_to_inbox`，带 `aria-label`），插在 CoreUI0 `.vertical-tools` 最上方（「查看囤货备忘」之上），悬停出右侧 tooltip；找不到 `.vertical-tools` 时退到 `.bottom-left` 开头。
 - 提示文案：`unavailable` → 「当前不在商店地图，未执行」；`empty` → 「没有可拾取的物品」；`busy` → 「正在拾取中」。结果 toast：「拾取 N 件，掉落 M 件」，N 与 M 都为 0 时「背包已满，物品留在原地」，另有「，留在地上 K 件」「，X 件无法移动」。每次执行后打一行 `[PdlLoot] 完成 背包=… 购物车=… 掉落=… 留地=… 无法移动=… 试用=… 耗时=…ms`（`试用` = 领取的功能数，件数已含在背包 / 掉落里）。
 - 状态变化时打一行 `[PdlLoot] 状态 <判定>:<地图>:<有购物车> | map=…(player=…,show=…,redux=…) ws=… home=… homeId=… bag=… pos=… trunk=… furn=… shopFunc=… [<地图>:<家具id>…]`，用于排查「按钮不出现」。
 
@@ -71,7 +71,7 @@ C# → 页面：`ExecuteJavaScript` 进 `#CoreUI0` 的 `contentWindow` 调页面
 - `RewardSetManager.ExecuteRewardSet`；`ConditionSetManager.CheckConditionSet`；`GameTimeManager.GetTotalSeconds`；`BattleLogicWorld._ConditionSetManager`、`_RewardSetManager`
 - `AgentTools.GetAgentComponent<FurnitureFuncCDComponent>`；`FurnitureFuncCDComponent`：`GetDailyUsageDict`、`GetCDDict`、`UpdateDailyUsage`、`UpdateCD`
 - `ConfigManager`：`Get_Config_FurnitureFunc`、`Get_Config_RewardSet`；`Config_FurnitureFunc`：`FuncType`、`RewardSetId`、`ConditionSetId`、`VisibilityConditionSetId`、`DailyMax`、`FunCD`、`BtnName_Local`；`Config_RewardSet` 的物品字段与副作用字段（`LootReward.HasSideEffects` 逐个列出）
-- WebUI：`CoreUI0` 页 `.action-row`；`webui-core.js` clickThrough 选择器
+- WebUI：`CoreUI0` 页 `.bottom-left > .vertical-tools`（及其子项全为 `v-show`）、`.icon-svg`、`.btn-tooltip--right`；`webui-core.js` clickThrough 选择器
 
 ## 5. 已知边界
 

@@ -7,6 +7,7 @@
     var BUSY_WATCHDOG_MS = 15000;
     var TEXT_TAIL_TRUNK = '背包和购物车都放不下的，会掉在脚下。';
     var TEXT_TAIL_BAG = '背包装不下的，会掉在脚下。';
+    var ICON = 'M19 3H4.99c-1.11 0-1.98.9-1.98 2L3 19c0 1.1.88 2 1.99 2H19c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 12h-4c0 1.66-1.35 3-3 3s-3-1.34-3-3H4.99V5H19v10zm-3-5h-2V7h-4v3H8l4 4 4-4z';
 
     var CSS = ''
         + '#pdlAsk{position:fixed;top:0;left:0;right:0;bottom:0;z-index:10000;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,0.4);pointer-events:auto;font-family:"Microsoft YaHei","PingFang SC","Noto Sans SC",sans-serif;}'
@@ -118,7 +119,7 @@
 
     function mount() {
         if (document.getElementById('pdlLootBtn')) return true;
-        var host = document.querySelector('.action-row') || document.querySelector('.bottom-left');
+        var host = document.querySelector('.vertical-tools') || document.querySelector('.bottom-left');
         if (!host || !document.body) return false;
         var css = document.createElement('style');
         css.textContent = CSS;
@@ -128,7 +129,11 @@
         wrap.id = 'pdlWrap';
         wrap.style.display = lastOn ? '' : 'none';
         wrap.innerHTML = ''
-            + '<button id="pdlLootBtn" class="ui-btn text-btn interactive-btn">一键拾取</button>'
+            + '<button id="pdlLootBtn" class="ui-btn icon-sq interactive-btn" aria-label="一键拾取">'
+            + '<svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true">'
+            + '<path d="' + ICON + '"></path>'
+            + '</svg>'
+            + '</button>'
             + '<div class="btn-tooltip btn-tooltip--right">'
             + '<div class="tip-name">一键拾取</div>'
             + '<div class="tip-desc">拾取本商店地上和容器中的全部免费物品，并领取家具试用奖励</div>'
@@ -138,9 +143,7 @@
             setBusy(true);
             request('scan');
         });
-        var speed = document.getElementById('pdsSpeed');
-        if (speed && speed.parentNode === host) host.insertBefore(wrap, speed);
-        else host.appendChild(wrap);
+        host.insertBefore(wrap, host.firstChild);
         return true;
     }
 
