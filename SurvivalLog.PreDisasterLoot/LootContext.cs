@@ -13,6 +13,9 @@ internal sealed class LootContext
     public GameCore.HotUpdate.Battle.Logic.AgentManager Am;
     public GameCore.HotUpdate.Battle.Logic.ItemManager Im;
     public GameCore.HotUpdate.Battle.Logic.DropItemManager Dim;
+    public GameCore.HotUpdate.ConfigManager Cm;
+    public GameCore.HotUpdate.Battle.Logic.ConditionSetManager Csm;
+    public GameCore.HotUpdate.Battle.Logic.RewardSetManager Rsm;
     public int MapId;
     public int MapPlayer;
     public int MapShow;
@@ -42,6 +45,13 @@ internal static class LootContextResolver
             if (world == null || am == null || im == null || dim == null) return null;
 
             var ctx = new LootContext { World = world, Am = am, Im = im, Dim = dim };
+            try
+            {
+                if (GameCore.HotUpdate.BaseSingleton<GameCore.HotUpdate.ConfigManager>.IsInstanceCreated) ctx.Cm = GameCore.HotUpdate.BaseSingleton<GameCore.HotUpdate.ConfigManager>.Instance;
+                ctx.Csm = world?._ConditionSetManager;
+                ctx.Rsm = world?._RewardSetManager;
+            }
+            catch { }
             try
             {
                 if (GameCore.HotUpdate.BaseSingleton<GameCore.HotUpdate.Battle.Show.BattleShowWorld>.IsInstanceCreated)

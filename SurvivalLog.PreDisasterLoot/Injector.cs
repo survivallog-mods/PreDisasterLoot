@@ -94,7 +94,7 @@ internal static class Injector
 
     internal static void PushAsk(LootResult r)
     {
-        Push("__pdlAsk", "{\"ground\":" + r.Ground + ",\"box\":" + r.Box + ",\"trunk\":" + Bool(r.HasTrunk) + "}");
+        Push("__pdlAsk", "{\"ground\":" + r.Ground + ",\"box\":" + r.Box + ",\"reward\":" + r.Reward + ",\"trunk\":" + Bool(r.HasTrunk) + "}");
     }
 
     internal static void PushResult(LootResult r)

@@ -8,6 +8,7 @@ internal sealed class LootSnapshot
 {
     public List<GameCore.HotUpdate.Battle.Logic.DropItem> Drops;
     public List<GameCore.HotUpdate.Battle.Logic.Furniture> Boxes;
+    public List<RewardEntry> Rewards;
     public int ItemCount;
 }
 
@@ -27,9 +28,11 @@ internal static class LootScanner
         {
             Drops = new List<GameCore.HotUpdate.Battle.Logic.DropItem>(),
             Boxes = new List<GameCore.HotUpdate.Battle.Logic.Furniture>(),
+            Rewards = new List<RewardEntry>(),
         };
         try { CollectDrops(ctx, snap.Drops); } catch { }
         try { CollectBoxes(ctx, snap); } catch { }
+        try { LootReward.Collect(ctx, snap.Rewards); } catch { }
         return snap;
     }
 

@@ -5,8 +5,8 @@
     var TOAST_MS = 3000;
     var TOAST_OUT_MS = 120;
     var BUSY_WATCHDOG_MS = 15000;
-    var TEXT_TRUNK = '将拾取本商店内地上和所有容器中的物品（不含需要花钱的商品）。背包和购物车都放不下的，会掉在脚下。';
-    var TEXT_BAG = '将拾取本商店内地上和所有容器中的物品（不含需要花钱的商品）。背包装不下的，会掉在脚下。';
+    var TEXT_TAIL_TRUNK = '背包和购物车都放不下的，会掉在脚下。';
+    var TEXT_TAIL_BAG = '背包装不下的，会掉在脚下。';
 
     var CSS = ''
         + '#pdlAsk{position:fixed;top:0;left:0;right:0;bottom:0;z-index:10000;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,0.4);pointer-events:auto;font-family:"Microsoft YaHei","PingFang SC","Noto Sans SC",sans-serif;}'
@@ -58,10 +58,11 @@
         ask.style.display = 'none';
     }
 
-    function openAsk(hasTrunk) {
+    function openAsk(hasTrunk, hasReward) {
         ensureOverlay();
         if (!overlay) return;
-        $('pdlAskBody').textContent = hasTrunk ? TEXT_TRUNK : TEXT_BAG;
+        $('pdlAskBody').textContent = '将拾取本商店内地上和所有容器中的物品' + (hasReward ? '，并领取家具试用奖励' : '')
+            + '（不含需要花钱的商品）。' + (hasTrunk ? TEXT_TAIL_TRUNK : TEXT_TAIL_BAG);
         $('pdlAsk').style.display = 'flex';
     }
 
@@ -130,7 +131,7 @@
             + '<button id="pdlLootBtn" class="ui-btn text-btn interactive-btn">一键拾取</button>'
             + '<div class="btn-tooltip btn-tooltip--right">'
             + '<div class="tip-name">一键拾取</div>'
-            + '<div class="tip-desc">拾取本商店地上和容器中的全部免费物品</div>'
+            + '<div class="tip-desc">拾取本商店地上和容器中的全部免费物品，并领取家具试用奖励</div>'
             + '</div>';
         btn = wrap.getElementsByTagName('button')[0];
         btn.addEventListener('click', function () {
@@ -153,7 +154,7 @@
 
     window.__pdlAsk = function (a) {
         setBusy(false);
-        openAsk(!!(a && a.trunk));
+        openAsk(!!(a && a.trunk), !!a && (a.reward | 0) > 0);
     };
 
     window.__pdlResult = function (r) {

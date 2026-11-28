@@ -3,6 +3,7 @@
 日期：2026-11-27 ｜ 状态：已批准（2026-11-27，作者进入实现计划阶段）｜ 目标版本：v1.0.0（版本号由作者定义）
 修订：v1.1——builder 审阅后补掉落持久化与场景门槛的反汇编取证、掉落失败改为留在原处、版本基线说明。
 修订：v1.2（2026-11-28）——**弃用全部 Harmony 补丁**。起因是当天实机启动必崩：一份取证报告把它归因于本 mod 的补丁与 CabinetEverywhere 叠加，本版据此先把补丁全部拿掉；随后的对照启动证明触发者是 TrapPickup（CabinetEverywhere + TrapPickup 在场即崩，与本 mod 是否挂补丁无关，见 §4.2）。零补丁方案保留为加固措施：借用游戏自带的脚边批量标志、容器走官方整包搬运、页面请求由 C# 轮询。§4.2、§8、§10、§11、§14、§16 已按 v1.2 改写。
+修订：v1.3（2026-11-28）——**新增家具试用奖励代领**。起因：实机发现装修公司沙发「休息一会」的水果硬糖、飞镖盘「试玩」的可乐、笔记本样品「试用」的材料，一键拾取拿不到；取证确认它们不是容器里的实物，是交互动作完成时奖励集直接发进背包的（§3.6）。作者指示解决，按「只发奖励集、不执行动作」实现。§1、§2、§3、§4.3、§6、§7、§9、§10、§11、§12、§16、附录 A 已按 v1.3 改写。
 依据：gamekb `2026-11-19_new`（dump.cs 行号、反汇编二进制）与 `2026-11-12_26615062`（tables / webui 镜像）。
 版本基线：本机游戏已是 build 26943964（2026-11-26，interop 已重生），比上述快照新；`CoreUI0.html` / `webui-core.js` / `Root.html` 与本机一致，文档用到的成员名在本机 interop 里都在。表数据无法离线核对，相关事实以实机扫描日志复核（§12）。【取舍：开工前不跑全量 gamekb 同步——那需要启动游戏采表，走不走由作者定】
 
@@ -14,7 +15,7 @@
 
 灾前阶段逛商店（特价超市、农贸市场等）时，地上散落物和家具容器里的物品要一件件走近、开交互、逐个取，重复操作多。
 
-本 mod 在灾前 HUD 上加一个「一键拾取」按钮：点一下，把当前商店地图里地上和所有容器中的**免费物品**瞬时收进背包；背包放不下进购物车，再放不下的掉在脚下。需要花钱的商品不在范围内。
+本 mod 在灾前 HUD 上加一个「一键拾取」按钮：点一下，把当前商店地图里地上和所有容器中的**免费物品**瞬时收进背包，并领取家具试用奖励；背包放不下进购物车，再放不下的掉在脚下。需要花钱的商品不在范围内。
 
 只做搬运编排：全程调用游戏自己的搬运 / 掉落函数，不写存档字段，删掉 dll 即完全还原。
 
@@ -23,6 +24,7 @@
 **目标**
 - 灾前、身处商店地图时，HUD 左下出现「一键拾取」按钮；一键完成全图免费物品收集。
 - 拾取对象 = 地上散落物 + 当前地图所有带储物格的家具容器内的物品；忽略开锁、搜查、开箱交互，直接取出。
+- 家具试用奖励（v1.3）：沙发「休息一会」、飞镖盘「试玩」这类交互给的物品一并领取，不用逐个交互；每件家具的每日次数与手动交互共用。
 - 去向顺序固定：背包 → 购物车（已购车时即车后备箱）→ 脚下。
 - 瞬时完成，无可感知卡顿；完成后一条结果提示。
 - 误触防护：点击后二次确认。
@@ -36,6 +38,7 @@
 **反目标（做成了也算失败）**
 - 物品丢失或复制：任何一件物品只能出现在「原容器 / 背包 / 购物车 / 脚下地面」四者之一。
 - 把免费搬进购物车的物品在结账时算成要付钱的（§13 校准点 C3，命中则按 §7 的降级处理）。
+- 代领了带副作用的功能：扣钱、打剧情标签、触发事件 / 剧情、解锁系统、加 Buff（§6 的条件 ③ 就是为了挡住这类）。
 - 写存档结构、改配置表、残留 Harmony 状态（窗未关、锁未恢复）。
 - 注入或补丁失败导致游戏 UI 崩溃 / 黑屏；失败必须静默降级。
 - 单帧冻结超过约 100 ms 仍不处理。
@@ -84,6 +87,15 @@
 - 掉落每件实例化一个 GameObject，碰撞体注册 2–6 ms/件。
 - 结论：**不合并通知就不可能「不卡」**；合并后无感。
 
+### 3.6 家具试用奖励（v1.3，已核实）
+
+- 交互功能 `Config_FurnitureFunc`：`FuncType 2 = DoAction`；`RewardSetId > 0` 表示动作完成时发奖励集；另有 `DailyMax`（每日次数）、`FunCD`（冷却秒数）、`ConditionSetId`（执行条件）、`VisibilityConditionSetId`（按钮可见条件）。
+- 奖励去向：反汇编 `ActionManager.TryExecuteFurnitureFuncReward`，两条分支都以 `agentId` 调 `RewardSetManager.ExecuteRewardSet(rewardSetId, ownerId)`；`ExecuteItemReward` 不使用入参 `ownerId`，固定 `GetLeadingRole()` 后 `ItemManager.TryAddItemToBag(主角 InstanceId, …)`。物品不经过家具包、不落地。
+- 背包放不下：`ExecuteItemReward` 的失败回调 `<ExecuteItemReward>b__5_0` 调 `DropItemManager.DropItem(cfgId, cnt, …)` 掉在脚边，不丢件。
+- 次数与冷却记在家具实体自己的 `FurnitureFuncCDComponent`（`DailyUsageDict` / `CDEndTimeDict`，键 = 功能 id）。官方在 `BaseStateReducer.ExecuteFurnitureFunction`（点击按钮、排队动作时）用 `NotifyInstance` 定向发给被点击的家具（通知 1047 / 1048），所以是**每件家具**每天 `DailyMax` 次。可执行判定在 `ActionManager.IsActionExecutable`：`DailyMax > 0` 且 `DailyUsageDict[funcId] >= DailyMax`，或 `FunCD > 0` 且 `CDEndTimeDict[funcId] > GameTimeManager.GetTotalSeconds()`，即不可用；条件集为 `ConditionSetManager.CheckConditionSet(ConditionSetId, 家具 InstanceId, false)`。
+- 商店里的带奖励交互（`Config_GuidanceFurniture` 商业地图 × `Config_FurnitureFunc`，11-12 快照）：装修公司 笔记本样品 1712 → 纸片 + 废塑料（另加信念点 2）、台式电脑 1713 → 电器元件（另加信念点 2）、沙发 1714 → 水果硬糖、飞镖盘 1717 → 可乐，均 `DailyMax = 1`、无条件、无冷却；马桶 1711 只有标签 `TAG_TOILET_TRIED`，装饰画 1715 / 1716 只有生存点 + 信念点；二手车行洗手台 1107 → 纸片，但带标签 `TAG_WASH_42020`。
+- 沙发（家具 812）另有容器预置的水果硬糖 ×1（`Config_GuidanceFurniture.ItemIdList`），属于 §3.3 的容器物品，与交互奖励是两颗。
+
 ## 4. 方案取舍
 
 ### 4.1 UI 落点与通道
@@ -107,6 +119,7 @@
 | 直接编排官方数据层函数（`TryPickupItem` / `TryQuickMoveItems` / `DropItemFromBagAt`） | 瞬时、无走位、无动作耗时；全在主线程一帧内完成 | **选**（作者定 Q4） |
 | 模拟官方动作（角色走位 + 拾取 / 搜索动作） | 保真但非瞬时，等于排队系统 | 弃（作者定 Q4） |
 | 走官方 notify handler（`OnRequestPickAll` 等） | 容器没有全图入口；逐件通知；带官方弹窗 | 弃 |
+| 试用奖励直接调官方发奖函数 `RewardSetManager.ExecuteRewardSet`（v1.3） | 瞬时、不走位；只发奖励集，不执行动作本身（那 30 游戏分钟）。判定对齐 `IsActionExecutable`，次数按家具实例记 | **选**（作者指示解决） |
 
 ## 5. 可用范围判定（作者定 Q7 / Q10）
 
@@ -125,11 +138,18 @@
 **纳入**
 - 地上：`dim._dropItems` 中 `MapConfigId == curMap && HasItem` 的全部 `DropItem`。
 - 容器：`am.agentList` 中 `MapConfigId == curMap` 且 `Config_Furniture.BagId > 0` 的 `Furniture`，取其 `GetItemDataList(InstanceId)` 里的全部物品。不区分是否上锁、是否搜查过；上锁容器在搬运期间临时 `IsBagLocked = false`，`finally` 恢复原值。【取舍：锁标志的临时清除方式】
+- 家具试用奖励（v1.3）：当前地图 `Furniture` 的 `Config_Furniture.FurnitureFunc` 里，同时满足以下五条的功能。【取舍：结构判定，不写死功能 id】
+  1. `FuncType == 2`（DoAction）且 `RewardSetId > 0`；
+  2. 奖励集含物品：`ItemChange` / `ItemPackage` 非空，或 `RandomGroupId > 0`；
+  3. 奖励集除物品与属性点（`AttriKeyChange` / `AttriValueChange` / `SurvivalPoint` / `BeliefPoint`）外，其余字段全空；
+  4. `ConditionSetId` 与 `VisibilityConditionSetId` 为 0，或 `ConditionSetManager.CheckConditionSet(id, 家具 InstanceId, false)` 为真；
+  5. 每日次数与冷却未用完（与 `IsActionExecutable` 同判定，见 §3.6）。
 
 **排除**
 - 需要花钱的东西：`ShopComponent` / 预购清单里的商品、待售车辆——它们不是容器里的实物，本 mod 的枚举路径根本碰不到。
 - 家具本身、其他地图的地面物品与容器、玩家背包和购物车里已有的物品。
 - 非「柜子/家具容器」语义的特殊家具（染料桶、材料堆、工具台、载具展示件）：沿用 `CabinetCatalog.cs:104-110` 的家具级排除名单 `NonStorageFurnitureIds`。【取舍：照搬该名单，防止把功能槽里的物品当战利品搬走】
+- 不满足 §6 试用奖励五条的交互：没有物品的（马桶 1711、装饰画 1715 / 1716），或带物品以外效果的（二手车行洗手台 1107，带剧情标签 `TAG_WASH_42020`）。
 
 ## 7. 去向与执行算法（作者定 Q3 / Q6 / Q11）
 
@@ -139,11 +159,17 @@
 
 ```
 扫描（点击时，轻量，只数数）
-  drops = 地上物品快照；boxes = 有物品的容器快照
-  两者皆空 → 提示「没有可拾取的物品」，不弹确认
+  drops = 地上物品快照；boxes = 有物品的容器快照；rewards = 可领取的试用奖励快照（v1.3）
+  三者皆空 → 提示「没有可拾取的物品」，不弹确认
   否则 → 弹确认框
 
 执行（确认后，重新扫描一次；全程置官方批量标志，见 §8）
+  0) 试用奖励（v1.3，排在最前，此时背包最空）：逐个
+       ExecuteRewardSet(功能.RewardSetId, bag, 1, 1, 1, 1, false, false, 0, false, null)
+       gained = 背包件数前后差（读不到就按奖励集的物品条数计）→ bag += gained
+       dropped += 物品条数 − gained（背包放不下的由官方兜底掉在脚边）
+       家具的 FurnitureFuncCDComponent：DailyMax > 0 时 UpdateDailyUsage(funcId)，FunCD > 0 时 UpdateCD(funcId)
+       发放抛异常 → 不记次数，跳到下一个
   1) 地上：逐件 TryPickupItem(drop.InstanceId, bag, out n, showPopup:false)
        成功 → pickedBag++ 并继续
        失败且 trunk != 0 → 试 TryPickupItem(…, trunk, …)（§13 校准点 C4）
@@ -161,7 +187,8 @@
 ```
 
 规则：
-- 先地上后容器；容器之间按 `agentList` 顺序。
+- 先试用奖励，再地上，后容器；容器之间按 `agentList` 顺序。
+- 代领的奖励只发奖励集，不执行动作本身；背包放不下掉在脚边的那部分不在本次快照里，本次不会再捡，再点一次可拾。
 - 堆叠能否拆分跟随官方搬运函数的行为，本 mod 不自行拆堆。
 - 被官方搬运函数拒绝的物品（装不下、类别不符等）不留在容器：容器余量继续走「购物车 → 掉脚下」，对齐作者「拿不下就掉脚下」。「无法移动」仅指掉落调用也失败（返回 false / 抛异常）的物品：**留在原处**（容器里或地上），计入 `stuck`。绝不绕过官方拒绝强行生成地面物品——万一某场景的存档不保留地面物品，那等于静默丢物品。（2026-11-28 终审裁定：原文字「搬运函数拒绝的物品留在原处」与本节伪代码冲突，以伪代码和作者意向为准。）
 - 主角位置取不到（transform 未就绪）时整次不执行，按 `unavailable` 处理，不向 (0,0,0) 掉落。
@@ -184,11 +211,12 @@
 
 全部元素注入 CoreUI0 iframe 内，视觉沿用 CoreUI0 官方按钮类与设计语言。实现 page.js 的视觉部分前先走 `ui-ux-pro-max`（作者全局约定），以其结论为准，但**按钮必须使用官方 `ui-btn text-btn interactive-btn` 类**以保持与「完成准备」同款。
 
-- **按钮**：文字「一键拾取」，包在 `.tooltip-wrapper` 里，插入 `.action-row`——排在官方按钮之后；若已存在 PreDisasterSpeed 的 `#pdsSpeed` 则插在它之前。默认隐藏，C# 推 `on` 时显示。悬停 tooltip：「拾取本商店地上和容器中的全部免费物品」。规划模式（`.bottom-left` 被官方隐藏）下自然不可见。
+- **按钮**：文字「一键拾取」，包在 `.tooltip-wrapper` 里，插入 `.action-row`——排在官方按钮之后；若已存在 PreDisasterSpeed 的 `#pdsSpeed` 则插在它之前。默认隐藏，C# 推 `on` 时显示。悬停 tooltip：「拾取本商店地上和容器中的全部免费物品，并领取家具试用奖励」。规划模式（`.bottom-left` 被官方隐藏）下自然不可见。
 - **点击**：页面写下 scan 请求（`window.__pdlReq`），C# 最迟 0.1 s 内轮询到 → 扫描 → 回 `__pdlAsk`（弹确认）或 `__pdlToast`（没有可拾取的物品）。
 - **确认框**：居中卡片 + 全屏半透明遮罩；遮罩带 `data-interactive`（进入点击穿透矩形，点击不会漏到游戏世界），点遮罩 = 取消。正文两段文案：
   - 有购物车：「将拾取本商店内地上和所有容器中的物品（不含需要花钱的商品）。背包和购物车都放不下的，会掉在脚下。」
   - 无购物车：「将拾取本商店内地上和所有容器中的物品（不含需要花钱的商品）。背包装不下的，会掉在脚下。」
+  - 有可领取的试用奖励（v1.3）：以上两句在「物品」后插入「，并领取家具试用奖励」。
   - 按钮：「确认拾取」（页面写下 run 请求）/「取消」。确认框期间游戏不暂停；只响应鼠标点击，不处理键盘（避开游戏与倍速条热键）。
 - **执行中**：按钮置灰；完成后恢复。
 - **结果提示**：顶部居中 toast，3 秒自动消失，不拦截点击。主句「拾取 N 件，掉落 M 件」（N = pickedBag + pickedTrunk，M = dropped）；`left`、`stuck` 非零时追加「，留在地上 K 件」「，X 件无法移动」；N 与 M 都为 0 时主句改为「背包已满，物品留在原地」。
@@ -203,7 +231,7 @@ C# → JS（`ExecuteJavaScript` 进 CoreUI0 iframe 调页面全局函数）：
 | 函数 | 参数 |
 |---|---|
 | `window.__pdlState({on:boolean, diag:string})` | 按钮显隐；签名变化才推；`diag` 为判定明细，存到 `window.__pdlDiagText` 供调试口读取 |
-| `window.__pdlAsk({ground:int, box:int, trunk:boolean})` | 弹确认框（`ground` / `box` 仅备用，v1 文案不展示数量） |
+| `window.__pdlAsk({ground:int, box:int, reward:int, trunk:boolean})` | 弹确认框（`ground` / `box` 仅备用，v1 文案不展示数量；`trunk` 决定去向文案；`reward > 0` 时正文多一句「并领取家具试用奖励」，v1.3） |
 | `window.__pdlResult({bag, trunk, dropped, left, stuck, ms})` | 关确认框、恢复按钮、出 toast |
 | `window.__pdlToast({text:string})` | 单条提示 |
 
@@ -219,7 +247,8 @@ C# → JS（`ExecuteJavaScript` 进 CoreUI0 iframe 调页面全局函数）：
 | 注入 | `Injector.cs` | 取 WebView；page.js 幂等安装；每 0.1 s 轮询页面请求；可用状态推送（带判定明细）；结果 / 提示推送 |
 | `BatchGuard.cs` | 搬运期间借用官方批量标志，批末恢复并补推一次（v1.2） |
 | `LootContext.cs` | §5 判定 + 玩家 / 地图 / 购物车上下文；按地图缓存「是否商店」 |
-| `LootScanner.cs` | 地上物品与容器快照、计数 |
+| `LootScanner.cs` | 地上物品、容器与可领取试用奖励的快照、计数 |
+| `LootReward.cs` | v1.3：试用奖励能否代领的判定（`Collect`）与领取（`Take`，发奖励集并记次数） |
 | `LootEngine.cs` | §7 执行与计数 |
 | `page.js`（EmbeddedResource） | §9 按钮 / 确认框 / toast 与 §10 契约 |
 | `modcenter.json` | mcSpec 2，`groups: []`，仅启停（作者定 Q18） |
@@ -243,6 +272,7 @@ C# → JS（`ExecuteJavaScript` 进 CoreUI0 iframe 调页面全局函数）：
    - 无可拾取物品时点击：只出「没有可拾取的物品」。有物品时点击：弹确认，文案按有无购物车正确切换；点遮罩 / 取消不执行。
    - 确认后：地上与容器物品进背包；背包满后进购物车（已购车）；再满的掉在脚下。开背包 / 购物车页核对数量，容器与地面清空。
    - 巨型冷冻柜（非卖品）内 16 件被取走，重新打开仍显示上锁外观（锁标志已恢复）。
+   - 装修公司（v1.3）：确认后水果硬糖、可乐、纸片、废塑料、电器元件进背包，提示件数相符；当天再点不再出现，手动对飞镖盘「试玩」提示今日次数已用；马桶、装饰画、二手车行洗手台不被代领。背包塞满后领取，奖励掉在脚边。
    - 货架、家具柜台商品与待售车辆完全不受影响；商店结账金额与拾取前一致（§13 C3）。
    - 离图再进：脚下掉落物仍在。存档 → 读档：背包、购物车、地面、容器状态一致，无丢失无重复。
    - 感知不到卡顿；日志有首窗耗时与吞通知计数。
@@ -296,6 +326,7 @@ C# → JS（`ExecuteJavaScript` 进 CoreUI0 iframe 调页面全局函数）：
 - `BattleShowWorld._mapConfigId`；`GameTimeManager.WorldStateType`；Redux `State_Data_Player.{PlayerId, MapConfigId}`
 - `Furniture`：`InstanceId`、`AgentConfigId`、`MapConfigId`、`IsBagLocked`、`IsShow`
 - `Config_Furniture`：`BagId`、`FurnitureFunc`；`Config_FurnitureFunc` 行 6 / 53
+- v1.3 试用奖励：`RewardSetManager.ExecuteRewardSet`（11 参）；`ConditionSetManager.CheckConditionSet`；`GameTimeManager.GetTotalSeconds`；`BattleLogicWorld._ConditionSetManager`、`_RewardSetManager`；`AgentTools.GetAgentComponent<FurnitureFuncCDComponent>` 与其 `GetDailyUsageDict` / `GetCDDict` / `UpdateDailyUsage` / `UpdateCD`；`ConfigManager.Get_Config_FurnitureFunc` / `Get_Config_RewardSet`；`Config_FurnitureFunc.{FuncType, RewardSetId, ConditionSetId, VisibilityConditionSetId, DailyMax, FunCD, BtnName_Local}`；`Config_RewardSet` 的物品字段与副作用字段
 - `VehicleConfig`：`HasVehicle`、`TrunkOwnerId`、`GetTrunkBagId`
 - WebUI：`CoreUI0` 页 `.action-row`；`webui-core.js` clickThrough 选择器
 
@@ -317,3 +348,4 @@ C# → JS（`ExecuteJavaScript` 进 CoreUI0 iframe 调页面全局函数）：
 | 确认与反馈 | 要二次确认；完成后提示「拾取 N 件，掉落 M 件」 |
 | 配置页 | ModCenter 仅启停 |
 | 结算风险 | 若免费物品进购物车后被结账算钱，改为不进购物车直接掉脚下 |
+| 试用奖励（2026-11-28 追加） | 家具交互给的物品一并领取；只发奖励集、不执行动作；带花钱 / 标签 / 剧情 / 解锁等副作用的不领；次数按家具实例记，与手动交互共用 |

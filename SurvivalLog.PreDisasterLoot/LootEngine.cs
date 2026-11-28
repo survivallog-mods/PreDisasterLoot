@@ -11,7 +11,7 @@ internal sealed class LootResult
 {
     public bool Ok;
     public string Reason;
-    public int Ground, Box;
+    public int Ground, Box, Reward;
     public bool HasTrunk;
     public int Bag, TrunkCount, Dropped, Left, Stuck;
     public long Ms;
@@ -77,7 +77,7 @@ internal static class LootEngine
         var reason = Prepare(out var ctx, out var snap);
         if (reason != null) return Fail(reason);
         if (PreDisasterLootPlugin.Verbose.Value) LogScan(ctx, snap);
-        return new LootResult { Ok = true, Ground = snap.Drops.Count, Box = snap.Boxes.Count, HasTrunk = ctx.Trunk > 0 };
+        return new LootResult { Ok = true, Ground = snap.Drops.Count, Box = snap.Boxes.Count, Reward = snap.Rewards.Count, HasTrunk = ctx.Trunk > 0 };
     }
 
     internal static LootResult Run()
@@ -90,6 +90,7 @@ internal static class LootEngine
         BatchGuard.Enter(ctx.Dim);
         try
         {
+            LootReward.Take(ctx, snap, r);
             TakeGround(ctx, snap, r);
             TakeBoxes(ctx, snap, r);
         }
@@ -104,7 +105,7 @@ internal static class LootEngine
         }
         r.Ms = sw.ElapsedMilliseconds;
         PreDisasterLootPlugin.Log.LogInfo("[PdlLoot] 完成 背包=" + r.Bag + " 购物车=" + r.TrunkCount + " 掉落=" + r.Dropped
-            + " 留地=" + r.Left + " 无法移动=" + r.Stuck + " 耗时=" + r.Ms + "ms");
+            + " 留地=" + r.Left + " 无法移动=" + r.Stuck + " 试用=" + r.Reward + " 耗时=" + r.Ms + "ms");
         return r;
     }
 
@@ -116,7 +117,7 @@ internal static class LootEngine
         if (LootContextResolver.Check(ctx) != LootAvail.Shop) return "unavailable";
         if (!ctx.HasPos) return "unavailable";
         snap = LootScanner.Scan(ctx);
-        if (snap.Drops.Count == 0 && snap.Boxes.Count == 0)
+        if (snap.Drops.Count == 0 && snap.Boxes.Count == 0 && snap.Rewards.Count == 0)
         {
             var detail = "无可拾取 | " + LootScanner.Describe(ctx);
             PreDisasterLootPlugin.Log.LogInfo("[PdlLoot] " + detail);
@@ -235,6 +236,7 @@ internal static class LootEngine
     {
         var dict = LootContextResolver.FurnitureDict();
         var names = new StringBuilder();
+        var rewards = new StringBuilder();
         int locked = 0;
         foreach (var f in snap.Boxes)
         {
@@ -249,8 +251,10 @@ internal static class LootEngine
             try { if (f.IsBagLocked) locked++; } catch { }
             names.Append(name).Append('、');
         }
+        foreach (var e in snap.Rewards) rewards.Append(e.Label).Append('、');
         PreDisasterLootPlugin.Log.LogInfo("[PdlLoot] 扫描 map=" + ctx.MapId + " 商店=True 地上=" + snap.Drops.Count + " 容器=" + snap.Boxes.Count
-            + " 容器内件数=" + snap.ItemCount + " 上锁=" + locked + " bag=" + ctx.BagOwner + " trunk=" + ctx.Trunk + " 容器名=" + names);
+            + " 容器内件数=" + snap.ItemCount + " 上锁=" + locked + " 试用奖励=" + snap.Rewards.Count + " bag=" + ctx.BagOwner + " trunk=" + ctx.Trunk
+            + " 容器名=" + names + " 奖励名=" + rewards);
     }
 
     private static void WarnOnce(string what)
@@ -259,7 +263,7 @@ internal static class LootEngine
         PreDisasterLootPlugin.Log.LogWarning("[PdlLoot] " + what);
     }
 
-    private static void WarnOnce(string key, string what)
+    internal static void WarnOnce(string key, string what)
     {
         if (!Warned.Add(key)) return;
         PreDisasterLootPlugin.Log.LogWarning("[PdlLoot] " + what);

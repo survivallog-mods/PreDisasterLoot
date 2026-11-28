@@ -12,6 +12,7 @@
 - 进入灾前任意商店（特价超市、农贸市场、装修公司、二手车行、社区便利店、工具店）后，HUD 左下出现「一键拾取」按钮，与「完成准备 / 回家」同排同款
 - 点击后弹确认框，确认即瞬时完成：先把物品收进背包，背包装不下的进购物车（需已购车），再放不下的掉在脚下
 - 地上散落和所有容器里的物品都会收走，不用开箱、不用走近，不受上锁和搜查状态影响
+- 家具的试用奖励一并领取：装修公司沙发「休息一会」的水果硬糖、飞镖盘「试玩」的可乐、笔记本电脑「试用」的材料，不用再逐个交互；每件家具每天一次
 - 需要花钱的商品不在范围内：货架、家具柜台、待售车辆原样不动，商店价格和结账不受影响
 - 完成后一条提示「拾取 N 件，掉落 M 件」；地面散落刷新后可以再点
 
@@ -46,6 +47,7 @@
 - The button appears in the pre-disaster HUD (bottom-left, same row as the official buttons) while you are inside any pre-disaster shop
 - Click, confirm, done in an instant: items go into the backpack first, overflow into the shopping cart (requires owning a vehicle), and whatever still does not fit is dropped at your feet
 - Ground items and the contents of every container are collected without walking or opening anything; lock and search states are ignored
+- Furniture trial rewards are claimed as well (rest on the sofa, play darts, try the laptop / PC at the furniture store) without doing each interaction; once per furniture per day
 - Anything that costs money is out of scope: shelf goods, counter goods and vehicles for sale are untouched, and checkout totals do not change
 - A short toast reports "Picked N, dropped M"; the button can be used again once ground loot refreshes
 
