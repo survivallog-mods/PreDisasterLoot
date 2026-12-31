@@ -27,6 +27,7 @@ internal static class LootEngine
     {
         if (!PreDisasterLootPlugin.Enabled.Value) return;
         lock (Requests) Requests.Enqueue(req);
+        PdlRunner.Wake();
     }
 
     internal static void Pump()

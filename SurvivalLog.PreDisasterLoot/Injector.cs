@@ -1,41 +1,183 @@
 using System;
 using System.Reflection;
+using GameCore.HotUpdate;
+using GameCore.HotUpdate.Battle.Logic;
+using GameCore.HotUpdate.ReduxUI;
 using Il2CppInterop.Runtime;
+using UnityEngine.Events;
+using UnityEngine.SceneManagement;
+using Vuplex.WebView;
 
 namespace SurvivalLog.PreDisasterLoot;
 
 internal static class Injector
 {
     private const string ResourceName = "SurvivalLog.PreDisasterLoot.page.js";
-    private const int MountCheckTicks = 6;
+    private const long EventEntityId = -0x50444C01L;
+    private const string MsgType = "PDL_LOOT";
+    private const string CoreUiReadyPrefix = "2\x1ECoreUI0\x1E";
+    private const string CoreUiMsgPrefix = "3\x1ECoreUI0\x1E" + MsgType + "\x1E";
 
     private static string _pageJsJson;
     private static bool _pageJsWarned;
     private static bool _warnInstall;
     private static bool _warnPush;
-    private static bool _warnMount;
-    private static bool _warnPoll;
+    private static bool _warnHook;
+    private static bool _installed;
+    private static bool _preDisaster;
+    private static bool _lastOn;
+    private static bool _syncPending;
+    private static bool _forceInstall;
+    private static bool _coreUiCallbackBound;
     private static string _stateSig = "";
-    private static int _onTicks;
+    private static string _loggedSig = "";
+    private static long _activeWorldId;
+    private static long _sleepWorldId;
+    private static IntPtr _dispatcherPtr;
+    private static IntPtr _webViewPtr;
+    private static IntPtr _boundVmPtr;
+    private static IWebView _webView;
 
-    internal static void Tick()
+    private static UnityAction<Scene, LoadSceneMode> _sceneLoadedHandler;
+    private static Il2CppSystem.Action _loadingEndHandler;
+    private static Il2CppSystem.Action _battleLoadReadyHandler;
+    private static Il2CppSystem.Action _mapJumpFinishedHandler;
+    private static Il2CppSystem.Action<int> _updateMapConfigIdHandler;
+    private static Il2CppSystem.Action _disasterTransitionHandler;
+    private static Il2CppSystem.EventHandler<EventArgs<string>> _webMessageHandler;
+    private static Il2CppSystem.Action<string> _coreUiCallbackHandler;
+
+    internal static void Install()
     {
-        if (!PreDisasterLootPlugin.Enabled.Value) return;
-        var web = GetWebView();
-        if (web == null) return;
-        if (_pageJsJson == null && !LoadPageJs()) return;
-
-        var install =
-            "(function(){var f=document.getElementById('CoreUI0');" +
-            "if(!f||!f.contentWindow)return 0;" +
-            "var w=f.contentWindow;if(w.__PdlInstalled)return 1;" +
-            "w.eval(" + _pageJsJson + ");return 2;})()";
+        if (_installed || !PreDisasterLootPlugin.Enabled.Value) return;
+        _installed = true;
         try
         {
-            web.ExecuteJavaScript(install, DelegateSupport.ConvertDelegate<Il2CppSystem.Action<string>>(
-                new Action<string>(s => { int v; if (int.TryParse(s, out v) && v == 2) _stateSig = ""; })));
+            _sceneLoadedHandler = DelegateSupport.ConvertDelegate<UnityAction<Scene, LoadSceneMode>>(
+                new Action<Scene, LoadSceneMode>(OnSceneLoaded));
+            SceneManager.add_sceneLoaded(_sceneLoadedHandler);
         }
-        catch (Exception e) { WarnOnce(ref _warnInstall, "注入异常", e); }
+        catch (Exception e) { WarnOnce(ref _warnHook, "场景事件订阅失败", e); }
+    }
+
+    private static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+    {
+        EnsureEventHooks();
+        try
+        {
+            if (!BaseSingleton<BattleLogicWorld>.IsInstanceCreated)
+            {
+                _preDisaster = false;
+                _lastOn = false;
+                _stateSig = "";
+                _loggedSig = "";
+                _activeWorldId = 0;
+                _sleepWorldId = 0;
+                DetachWebView();
+                ClearCallbackBind();
+            }
+        }
+        catch { }
+    }
+
+    private static void EnsureEventHooks()
+    {
+        if (!PreDisasterLootPlugin.Enabled.Value) return;
+        try
+        {
+            var ed = BaseSingleton<EventDispatcher>.Instance;
+            if (ed == null || ed.Pointer == _dispatcherPtr) return;
+
+            _loadingEndHandler ??= DelegateSupport.ConvertDelegate<Il2CppSystem.Action>(new Action(OnBattleEnter));
+            _battleLoadReadyHandler ??= DelegateSupport.ConvertDelegate<Il2CppSystem.Action>(new Action(OnBattleEnter));
+            _mapJumpFinishedHandler ??= DelegateSupport.ConvertDelegate<Il2CppSystem.Action>(new Action(OnMapChanged));
+            _updateMapConfigIdHandler ??= DelegateSupport.ConvertDelegate<Il2CppSystem.Action<int>>(new Action<int>(_ => OnMapChanged()));
+            _disasterTransitionHandler ??= DelegateSupport.ConvertDelegate<Il2CppSystem.Action>(new Action(OnDisasterTransition));
+
+            ed.RegisterNotify_Global(EventEntityId, EnumNotify_Common.LoadingEnd, _loadingEndHandler);
+            ed.RegisterNotify_Global(EventEntityId, EnumNotify_Lifecycle.BattleLoadReady, _battleLoadReadyHandler);
+            ed.RegisterNotify_Global(EventEntityId, EnumNotify_MapJump.MapJumpFinished, _mapJumpFinishedHandler);
+            ed.RegisterNotify_Global<int>(EventEntityId, EnumNotify_MapJump.UpdateMapConfigId, _updateMapConfigIdHandler);
+            ed.RegisterNotify_Global(EventEntityId, EnumNotify_Disaster.DisasterTransitionStart, _disasterTransitionHandler);
+            _dispatcherPtr = ed.Pointer;
+        }
+        catch (Exception e) { WarnOnce(ref _warnHook, "游戏事件注册异常", e); }
+    }
+
+    private static void OnBattleEnter()
+    {
+        if (!PreDisasterLootPlugin.Enabled.Value) return;
+        if (!BaseSingleton<BattleLogicWorld>.IsInstanceCreated) return;
+        long wid = CurrentWorldId();
+        if (!IsPreDisasterNow())
+        {
+            _preDisaster = false;
+            _lastOn = false;
+            _stateSig = "";
+            _loggedSig = "";
+            _activeWorldId = 0;
+            DetachWebView();
+            ClearCallbackBind();
+            if (wid != _sleepWorldId)
+            {
+                _sleepWorldId = wid;
+                PreDisasterLootPlugin.Log.LogInfo("[PdlLoot] 非灾前档，休眠");
+            }
+            return;
+        }
+        _sleepWorldId = 0;
+        bool newWorld = !_preDisaster || wid != _activeWorldId;
+        if (newWorld)
+        {
+            _activeWorldId = wid;
+            _stateSig = "";
+            _loggedSig = "";
+            ClearCallbackBind();
+        }
+        _preDisaster = true;
+        AttachWebView();
+        ScheduleSync(newWorld || string.IsNullOrEmpty(_stateSig));
+    }
+
+    private static void OnMapChanged()
+    {
+        if (!_preDisaster || !PreDisasterLootPlugin.Enabled.Value) return;
+        ScheduleSync(false);
+    }
+
+    private static void OnDisasterTransition()
+    {
+        if (!_preDisaster) return;
+        _preDisaster = false;
+        DetachWebView();
+        ClearCallbackBind();
+        _stateSig = "NotPreDisaster";
+        _loggedSig = _stateSig;
+        if (_lastOn)
+        {
+            _lastOn = false;
+            Push("__pdlState", "{\"on\":false,\"diag\":\"NotPreDisaster\"}");
+        }
+        PreDisasterLootPlugin.Log.LogInfo("[PdlLoot] 灾变过渡，进入休眠");
+    }
+
+    private static void ScheduleSync(bool forceInstall)
+    {
+        _syncPending = true;
+        if (forceInstall) _forceInstall = true;
+        PdlRunner.Wake();
+    }
+
+    internal static void FlushSync()
+    {
+        if (!_syncPending) return;
+        bool force = _forceInstall;
+        _syncPending = false;
+        _forceInstall = false;
+        if (!_preDisaster || !PreDisasterLootPlugin.Enabled.Value) return;
+
+        AttachWebView();
+        BindCoreUiCallback();
 
         LootContext ctx = null;
         LootAvail avail;
@@ -48,48 +190,161 @@ internal static class Injector
         {
             avail = LootAvail.NotReady;
         }
+        if (avail == LootAvail.NotPreDisaster)
+        {
+            OnDisasterTransition();
+            return;
+        }
+
         bool on = avail == LootAvail.Shop;
         var sig = avail + ":" + (ctx?.MapId ?? 0) + ":" + ((ctx?.Trunk ?? 0) > 0);
+        if (!force && sig == _stateSig) return;
 
-        if (sig != _stateSig)
+        var web = GetWebView();
+        if (web == null) return;
+        if (_pageJsJson == null && !LoadPageJs()) return;
+
+        var diag = sig + " | " + LootContextResolver.Describe(ctx);
+        if (sig != _loggedSig)
         {
-            _stateSig = sig;
-            _onTicks = 0;
-            PreDisasterLootPlugin.Log.LogInfo("[PdlLoot] 状态 " + sig + " | " + LootContextResolver.Describe(ctx));
-            Push("__pdlState", "{\"on\":" + Bool(on) + ",\"diag\":\"" + JsEscape(sig + " | " + LootContextResolver.Describe(ctx)) + "\"}");
+            _loggedSig = sig;
+            PreDisasterLootPlugin.Log.LogInfo("[PdlLoot] 状态 " + diag);
         }
-        if (!on || ++_onTicks != MountCheckTicks) return;
 
-        const string probe =
-            "(function(){var f=document.getElementById('CoreUI0');var w=f&&f.contentWindow;" +
-            "return (w&&w.__PdlInstalled&&!w.document.getElementById('pdlLootBtn'))?1:0;})()";
+        var stateArg = "{\"on\":" + Bool(on) + ",\"diag\":\"" + JsEscape(diag) + "\"}";
+        var script =
+            "(function(){var f=document.getElementById('CoreUI0');" +
+            "if(!f||!f.contentWindow)return 0;" +
+            "var w=f.contentWindow;var r=1;" +
+            "if(!w.__PdlInstalled){w.eval(" + _pageJsJson + ");r=2;}" +
+            "if(typeof w.__pdlState==='function')w.__pdlState(" + stateArg + ");" +
+            "return r;})()";
         try
         {
-            web.ExecuteJavaScript(probe, DelegateSupport.ConvertDelegate<Il2CppSystem.Action<string>>(
-                new Action<string>(s => { if (s == "1") WarnOnce(ref _warnMount, "未找到按钮挂载点", null); })));
-        }
-        catch (Exception e) { WarnOnce(ref _warnMount, "挂载点探测异常", e); }
-    }
-
-    private const string PollScript =
-        "(function(){var f=document.getElementById('CoreUI0');var w=f&&f.contentWindow;if(!w||!w.__pdlReq)return 0;" +
-        "var r=w.__pdlReq;w.__pdlReq='';return r==='scan'?1:(r==='run'?2:0);})()";
-
-    internal static void PollRequest()
-    {
-        if (!PreDisasterLootPlugin.Enabled.Value) return;
-        try
-        {
-            var web = GetWebView();
-            if (web == null) return;
-            web.ExecuteJavaScript(PollScript, DelegateSupport.ConvertDelegate<Il2CppSystem.Action<string>>(
+            web.ExecuteJavaScript(script, DelegateSupport.ConvertDelegate<Il2CppSystem.Action<string>>(
                 new Action<string>(s =>
                 {
-                    if (s == "1") LootEngine.Enqueue(LootReq.Scan);
-                    else if (s == "2") LootEngine.Enqueue(LootReq.Run);
+                    if (s == "1" || s == "2")
+                    {
+                        _stateSig = sig;
+                        _lastOn = on;
+                    }
                 })));
         }
-        catch (Exception e) { WarnOnce(ref _warnPoll, "轮询异常", e); }
+        catch (Exception e) { WarnOnce(ref _warnInstall, "注入异常", e); }
+    }
+
+    private static void AttachWebView()
+    {
+        var web = GetWebView();
+        if (web == null) return;
+        if (web.Pointer == _webViewPtr) return;
+        DetachWebView();
+        try
+        {
+            _webMessageHandler ??= DelegateSupport.ConvertDelegate<Il2CppSystem.EventHandler<EventArgs<string>>>(
+                new Action<Il2CppSystem.Object, EventArgs<string>>(OnWebMessage));
+            web.add_MessageEmitted(_webMessageHandler);
+            _webView = web;
+            _webViewPtr = web.Pointer;
+        }
+        catch (Exception e) { WarnOnce(ref _warnHook, "WebView 事件订阅失败", e); }
+    }
+
+    private static void DetachWebView()
+    {
+        if (_webView == null || _webMessageHandler == null)
+        {
+            _webView = null;
+            _webViewPtr = IntPtr.Zero;
+            return;
+        }
+        try { _webView.remove_MessageEmitted(_webMessageHandler); } catch { }
+        _webView = null;
+        _webViewPtr = IntPtr.Zero;
+    }
+
+    private static void BindCoreUiCallback()
+    {
+        try
+        {
+            if (!BaseSingleton<ReduxUISystem>.IsInstanceCreated) return;
+            var map = BaseSingleton<ReduxUISystem>.Instance?.GetWebUILayer()?.PageMap;
+            if (map == null || !map.TryGetValue("CoreUI0", out var vm) || vm == null) return;
+            if (vm.Pointer == _boundVmPtr && _coreUiCallbackBound) return;
+
+            _coreUiCallbackHandler ??= DelegateSupport.ConvertDelegate<Il2CppSystem.Action<string>>(
+                new Action<string>(OnLootMessage));
+            vm.RegisterCallback(MsgType, _coreUiCallbackHandler);
+            _boundVmPtr = vm.Pointer;
+            _coreUiCallbackBound = true;
+        }
+        catch (Exception e)
+        {
+            _coreUiCallbackBound = false;
+            WarnOnce(ref _warnHook, "CoreUI0 回调绑定异常（已切消息兜底）", e);
+        }
+    }
+
+    private static void ClearCallbackBind()
+    {
+        _boundVmPtr = IntPtr.Zero;
+        _coreUiCallbackBound = false;
+    }
+
+    private static void OnWebMessage(Il2CppSystem.Object sender, EventArgs<string> e)
+    {
+        if (!_preDisaster || !PreDisasterLootPlugin.Enabled.Value) return;
+        var msg = e?.Value;
+        if (string.IsNullOrEmpty(msg) || msg.Length < 2 || msg[1] != '\x1E') return;
+        char kind = msg[0];
+        if (kind == '2' && msg.StartsWith(CoreUiReadyPrefix, StringComparison.Ordinal))
+        {
+            ClearCallbackBind();
+            ScheduleSync(true);
+            return;
+        }
+        if (kind == '1')
+        {
+            ClearCallbackBind();
+            ScheduleSync(true);
+            return;
+        }
+        if (!_coreUiCallbackBound && kind == '3' && msg.StartsWith(CoreUiMsgPrefix, StringComparison.Ordinal))
+        {
+            OnLootMessage(msg.Substring(CoreUiMsgPrefix.Length));
+        }
+    }
+
+    private static void OnLootMessage(string json)
+    {
+        if (!_preDisaster || !PreDisasterLootPlugin.Enabled.Value || string.IsNullOrEmpty(json)) return;
+        if (json.IndexOf("\"run\"", StringComparison.Ordinal) >= 0)
+            LootEngine.Enqueue(LootReq.Run);
+        else if (json.IndexOf("\"scan\"", StringComparison.Ordinal) >= 0)
+            LootEngine.Enqueue(LootReq.Scan);
+    }
+
+    private static bool IsPreDisasterNow()
+    {
+        try
+        {
+            if (!BaseSingleton<BattleLogicWorld>.IsInstanceCreated) return false;
+            var gtm = BaseSingleton<BattleLogicWorld>.Instance?._GameTimeManager;
+            return gtm != null && (int)gtm.WorldStateType == 1;
+        }
+        catch { return false; }
+    }
+
+    private static long CurrentWorldId()
+    {
+        try
+        {
+            return BaseSingleton<BattleLogicWorld>.IsInstanceCreated
+                ? BaseSingleton<BattleLogicWorld>.Instance?.InstanceId ?? 0
+                : 0;
+        }
+        catch { return 0; }
     }
 
     internal static void PushAsk(LootResult r)
@@ -180,12 +435,12 @@ internal static class Injector
         PreDisasterLootPlugin.Log.LogWarning("[PdlLoot] " + what + (e != null ? ": " + e.Message : ""));
     }
 
-    internal static Vuplex.WebView.IWebView GetWebView()
+    internal static IWebView GetWebView()
     {
         try
         {
-            if (!GameCore.HotUpdate.BaseSingleton<GameCore.HotUpdate.ReduxUI.ReduxUISystem>.IsInstanceCreated) return null;
-            var rus = GameCore.HotUpdate.BaseSingleton<GameCore.HotUpdate.ReduxUI.ReduxUISystem>.Instance;
+            if (!BaseSingleton<ReduxUISystem>.IsInstanceCreated) return null;
+            var rus = BaseSingleton<ReduxUISystem>.Instance;
             return rus?.GetWebUILayer()?.canvasWebViewPrefab?.WebView;
         }
         catch { return null; }

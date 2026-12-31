@@ -40,7 +40,7 @@
     }
 
     function request(kind) {
-        window.__pdlReq = kind;
+        window.parent.postMessage({ type: 'PDL_LOOT', data: { kind: kind }, sourcePageId: 'CoreUI0' }, '*');
     }
 
     function setBusy(on) {

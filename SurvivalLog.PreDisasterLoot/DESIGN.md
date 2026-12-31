@@ -6,7 +6,7 @@
 
 ## 1. 机制
 
-- **零 Harmony**：本 mod 不挂任何补丁。页面请求由 C# 轮询取得，卡顿靠游戏自己的开关压住。来由：2026-11-28 实机启动必崩（`coreclr.dll` 0xc0000005），一份取证报告归因于本 mod 的补丁与 CabinetEverywhere 叠加，本版据此弃用全部补丁；之后的对照启动证明触发者是 TrapPickup（与本 mod 无关）。零补丁方案保留为加固：不与任何 mod 共用挂点，已实测与 CabinetEverywhere、PreDisasterSpeed 同装正常。
+- **零 Harmony + 零轮询**：本 mod 不挂任何补丁，也不留常驻 `Update()` 轮询。生命周期与切图订阅游戏原生事件总线 `EventDispatcher`（`LoadingEnd` / `BattleLoadReady` / `MapJumpFinished` / `UpdateMapConfigId` / `DisasterTransitionStart`），页面就绪与重建订阅 `IWebView.MessageEmitted`（`2\x1ECoreUI0`），点击请求经 Root 协议 3 中继到 `WebUI_CoreUI0` 原生回调（`WebUIVm.RegisterCallback`），主线程执行由按需单帧唤醒的 `PdlRunner`（默认 `enabled = false`）承载；非灾前（含主菜单与灾后任意天数）退订 `MessageEmitted` 并保持休眠，0 网页调用、0 定时循环。来由：2026-11-28 实机启动必崩（`coreclr.dll` 0xc0000005），对照启动证明触发者是 TrapPickup，本 mod 仍保持零补丁加固。
 - **只编排官方函数**：地上拾取 `DropItemManager.TryPickupItem(dropId, owner, out n, showPopup:false)`、容器搬运 `ItemManager.TryMoveBagAll(from, to, false)`（装不下的余量退回 `TryQuickMoveItems`）、掉落 `DropItemManager.DropItemFromBagAt(itemId, pos, mapId)`。不写 `Data_Item` / 存档，删 dll 即还原。
 - 这些函数内部没有距离、搜查、开箱校验；`DropItemFromBagAt` 没有场景门槛（反汇编实证）。上锁容器在搬运期间临时清 `Furniture.IsBagLocked`，`finally` 恢复。
 - 需要花钱的商品（货架、柜台、待售车辆）不是容器里的实物，是 `ShopComponent` 库存 / 预购清单，本 mod 的枚举路径碰不到。
@@ -18,13 +18,13 @@
 
 | 部件 | 文件 | 职责 |
 |---|---|---|
-| 入口 | `PreDisasterLootPlugin.cs` | cfg + `PdlTicker`（每帧 `LootEngine.Pump`、每 0.1 s `Injector.PollRequest`、每 2 s `Injector.Tick`）+ WelcomeTip |
+| 入口 | `PreDisasterLootPlugin.cs` | cfg + `PdlRunner`（默认 `enabled = false`，仅由事件/请求单帧唤醒执行 `Injector.FlushSync` 与 `LootEngine.Pump` 后立即休眠）+ WelcomeTip |
 | 上下文 | `LootContext.cs` | 世界 / 地图 / 背包 owner / 位置 / 购物车 owner；`Check` 判定 `NotReady / NotPreDisaster / Home / NotShop / Shop`；商店判定只缓存命中结果；`Describe` 输出判定明细 |
 | 扫描 | `LootScanner.cs` | 地上 `DropItem` 快照（`MapConfigId` = 当前图且 `HasItem`）+ 容器 `Furniture` 快照（`BagId > 0`、不在特殊家具名单、有物品）+ 可领取的试用奖励快照 |
 | 试用奖励 | `LootReward.cs` | 判定家具功能能否代领（`Collect`）；逐个 `ExecuteRewardSet`，再按家具实例记每日次数与冷却（`Take`） |
 | 批量标志 | `BatchGuard.cs` | 搬运期间置 `DropItemManager._groundDockBatching = true`，`finally` 恢复并 `PushGroundDock()` 一次 |
-| 引擎 | `LootEngine.cs` | 请求队列 `Enqueue / Pump`（每帧最多执行一个 Run）、`Scan`、`Run` 与计数 |
-| 注入 | `Injector.cs` | 取 WebView、`page.js` 幂等安装、轮询页面请求、按钮显隐状态推送（签名变化才推）、结果 / 提示推送 |
+| 引擎 | `LootEngine.cs` | 请求队列 `Enqueue / Pump`（入队即唤醒 `PdlRunner`，单次最多执行一个 Run）、`Scan`、`Run` 与计数 |
+| 注入 | `Injector.cs` | 订阅 `SceneManager.sceneLoaded`、`EventDispatcher` 生命周期/切图/灾变事件与灾前 `IWebView.MessageEmitted`；绑定 `WebUI_CoreUI0` 原生回调；按需单次合并注入 `page.js` 并推显隐态；非灾前退订 WebView 并休眠 |
 | UI | `page.js`（EmbeddedResource） | 按钮 / 确认框 / toast |
 
 ### cfg 配置表
@@ -38,7 +38,7 @@
 
 ## 3. 契约（改前必读）
 
-页面 → C#：页面把请求写进 `window.__pdlReq`（`'scan'` / `'run'`），C# 每 0.1 s 执行一次轮询脚本取走并清空，返回 1 = scan、2 = run、0 = 无。不走 postMessage，也不挂 `HandleCallback`。
+页面 → C#：页面调 `window.parent.postMessage({ type: 'PDL_LOOT', data: { kind }, sourcePageId: 'CoreUI0' }, '*')`（`'scan'` / `'run'`），由 Root.html 转发为 Vuplex 协议 3（`3\x1ECoreUI0\x1EPDL_LOOT\x1E...`），命中 `WebUI_CoreUI0` 上通过 `WebUIVm.RegisterCallback` 注册的原生回调（若注册异常则由 `IWebView.MessageEmitted` 兜底识别）。不挂 Harmony `HandleCallback` 补丁，无轮询。
 
 C# → 页面：`ExecuteJavaScript` 进 `#CoreUI0` 的 `contentWindow` 调页面全局函数；脚本返回 0（页面未就绪）/ 1（函数缺失或抛错）/ 2（成功），失败由 C# 警告一次。
 
@@ -49,8 +49,8 @@ C# → 页面：`ExecuteJavaScript` 进 `#CoreUI0` 的 `contentWindow` 调页面
 | `__pdlResult({bag, trunk, dropped, left, stuck, ms})` | 关确认框、恢复按钮、出结果 toast |
 | `__pdlToast({text})` | 恢复按钮、关确认框、出 toast |
 
-- 页面守卫 `window.__PdlInstalled`；页面被游戏重建后由 2 s 巡检重装。安装回执返回 2（本轮新装）时重置状态签名，下一拍强制重推；page.js 记住最近一次 `on`，挂载成功时立即套用。
-- 请求在 `PdlTicker.Update` 里执行（主线程、不在 WebView 回调栈内）。
+- 页面守卫 `window.__PdlInstalled`；页面被游戏重建后由 `IWebView.MessageEmitted` 收到 `2\x1ECoreUI0\x1E`（或 `1\x1E` Root 重载）触发即时重装与状态推送。安装与 `__pdlState` 合并在一次 `ExecuteJavaScript` 中完成；page.js 记住最近一次 `on`，挂载成功时立即套用。
+- 请求在 `PdlRunner.Update` 里执行（主线程、不在 WebView 回调栈内，执行完立即 `enabled = false` 休眠）。
 - 按钮是官方同款图标方块按钮（`ui-btn icon-sq interactive-btn`，55×55，内联 Material Icons `move_to_inbox`，带 `aria-label`），插在 CoreUI0 `.vertical-tools` 最上方（「查看囤货备忘」之上），悬停出右侧 tooltip；找不到 `.vertical-tools` 时退到 `.bottom-left` 开头。
 - 提示文案：`unavailable` → 「当前不在商店地图，未执行」；`empty` → 「没有可拾取的物品」；`busy` → 「正在拾取中」。结果 toast：「拾取 N 件，掉落 M 件」，N 与 M 都为 0 时「背包已满，物品留在原地」，另有「，留在地上 K 件」「，X 件无法移动」。每次执行后打一行 `[PdlLoot] 完成 背包=… 购物车=… 掉落=… 留地=… 无法移动=… 试用=… 耗时=…ms`（`试用` = 领取的功能数，件数已含在背包 / 掉落里）。
 - 状态变化时打一行 `[PdlLoot] 状态 <判定>:<地图>:<有购物车> | map=…(player=…,show=…,redux=…) ws=… home=… homeId=… bag=… pos=… trunk=… furn=… shopFunc=… [<地图>:<家具id>…]`，用于排查「按钮不出现」。
@@ -71,7 +71,9 @@ C# → 页面：`ExecuteJavaScript` 进 `#CoreUI0` 的 `contentWindow` 调页面
 - `RewardSetManager.ExecuteRewardSet`；`ConditionSetManager.CheckConditionSet`；`GameTimeManager.GetTotalSeconds`；`BattleLogicWorld._ConditionSetManager`、`_RewardSetManager`
 - `AgentTools.GetAgentComponent<FurnitureFuncCDComponent>`；`FurnitureFuncCDComponent`：`GetDailyUsageDict`、`GetCDDict`、`UpdateDailyUsage`、`UpdateCD`
 - `ConfigManager`：`Get_Config_FurnitureFunc`、`Get_Config_RewardSet`；`Config_FurnitureFunc`：`FuncType`、`RewardSetId`、`ConditionSetId`、`VisibilityConditionSetId`、`DailyMax`、`FunCD`、`BtnName_Local`；`Config_RewardSet` 的物品字段与副作用字段（`LootReward.HasSideEffects` 逐个列出）
-- WebUI：`CoreUI0` 页 `.bottom-left > .vertical-tools`（及其子项全为 `v-show`）、`.icon-svg`、`.btn-tooltip--right`；`webui-core.js` clickThrough 选择器
+- `EventDispatcher`：`RegisterNotify_Global`（`EnumNotify_Common.LoadingEnd`、`EnumNotify_Lifecycle.BattleLoadReady`、`EnumNotify_MapJump.MapJumpFinished`、`EnumNotify_MapJump.UpdateMapConfigId`、`EnumNotify_Disaster.DisasterTransitionStart`）
+- `WebUILayer.PageMap`、`WebUIVm.RegisterCallback`、`Vuplex.WebView.IWebView.MessageEmitted`、`SceneManager.sceneLoaded`
+- WebUI：`CoreUI0` 页 `.bottom-left > .vertical-tools`（及其子项全为 `v-show`）、`.icon-svg`、`.btn-tooltip--right`；`Root.html` 协议 2/3 中继；`webui-core.js` clickThrough 选择器
 
 ## 5. 已知边界
 
