@@ -1,0 +1,30 @@
+{
+  "contractSpec": 1,
+  "verifiedGamekb": "",
+  "events": [
+    { "kind": "notify", "name": "EnumNotify_Common.LoadingEnd", "value": 1, "why": "场景加载结束时判定是否处于灾前档并同步按钮态" },
+    { "kind": "notify", "name": "EnumNotify_Lifecycle.BattleLoadReady", "value": 19013, "why": "战斗世界就绪时绑定 WebView 与同步商店态" },
+    { "kind": "notify", "name": "EnumNotify_MapJump.MapJumpFinished", "value": 13007, "why": "跨图跳转完成后刷新商店地图按钮显隐" },
+    { "kind": "notify", "name": "EnumNotify_MapJump.UpdateMapConfigId", "value": 13012, "why": "地图配置 ID 变化时刷新商店地图判定" },
+    { "kind": "notify", "name": "EnumNotify_Disaster.DisasterTransitionStart", "value": 11016, "why": "灾变过渡开始时退出灾前激活并休眠" },
+    { "kind": "postMessage", "name": "PDL_LOOT", "pageId": "CoreUI0", "why": "按钮触发商店扫描确认与执行一键拾取/领取试用奖励" }
+  ],
+  "tables": [
+    { "table": "Config_Furniture", "cols": ["ID","Name_Local","BagId","FurnitureFunc"], "invariant": "识别商店功能(6/53)、免费容器(排除 NonStorageFurnitureIds)与试用功能入口" },
+    { "table": "Config_FurnitureFunc", "accessor": "Get_Config_FurnitureFunc", "cols": ["ID","FuncType","RewardSetId","ConditionSetId","VisibilityConditionSetId","DailyMax","FunCD","BtnName_Local"], "invariant": "筛选 FuncType==2 且无副作用的家具试用奖励功能" },
+    { "table": "Config_RewardSet", "accessor": "Get_Config_RewardSet", "cols": ["ItemChange","ItemPackage","RandomGroupId","ItemCost","ClearFurnitureBag","FurniturelD","FurnitureHP","BuffTargetType","BuffTargetID","AddBuff","DelBuff","ChangeStatus","AddTag","DelTag","ForbidTag","ForbidTime","AddSymbol","DelSymbol","UnlockSystem","ShowProductionList","ShowRecipeList","UnlockProductionCraft","UnlockCookingCraft","GetAchievemenet","ActiveEvent","ActiveStory","MoneyAdd","ShowGuidanceFurnitureID","HideGuidanceFurnitureID","ExposureValue","EventExp","ExpType","ClearFurnitureBagSatiety","MetNpcIds","RemoveEvent","CounterKey","CounterAdd"], "invariant": "严格排除带费用/Buff/Tag/事件等副作用的奖励集，仅执行纯物品试用奖励" }
+  ],
+  "enums": [
+    { "type": "GameCore.HotUpdate.WorldStateType", "used": [1], "why": "仅在灾前世界(PreDisaster=1)商店地图激活" },
+    { "type": "GameCore.HotUpdate.FurnitureFuncType", "used": [2], "why": "筛选 FuncType==2(DoAction) 的家具试用奖励" }
+  ],
+  "webui": {
+    "pages": [
+      { "dir": "CoreUI0", "mode": "inject", "anchors": [".vertical-tools",".bottom-left",".tooltip-wrapper",".btn-tooltip"], "risk": "按钮插入 .vertical-tools 首位并复用官方悬浮提示样式" }
+    ]
+  },
+  "chains": [
+    "EventDispatcher(LoadingEnd/BattleLoadReady/MapJumpFinished/UpdateMapConfigId/DisasterTransitionStart) -> Injector.FlushSync -> CoreUI0 注入与显隐",
+    "CoreUI0 postMessage(PDL_LOOT) -> WebUIVm.RegisterCallback / IWebView.MessageEmitted -> LootEngine.Scan/Run -> RewardSetManager.ExecuteRewardSet + DropItemManager/ItemManager"
+  ]
+}
