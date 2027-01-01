@@ -29,6 +29,10 @@ internal static class Injector
     private static bool _syncPending;
     private static bool _forceInstall;
     private static bool _coreUiCallbackBound;
+    private static int _syncGen;
+    private static int _pendingGen;
+    private static string _pendingSig = "";
+    private static bool _pendingOn;
     private static string _stateSig = "";
     private static string _loggedSig = "";
     private static long _activeWorldId;
@@ -69,6 +73,8 @@ internal static class Injector
             {
                 _preDisaster = false;
                 _lastOn = false;
+                _syncGen++;
+                _pendingGen = 0;
                 _stateSig = "";
                 _loggedSig = "";
                 _activeWorldId = 0;
@@ -113,6 +119,8 @@ internal static class Injector
         {
             _preDisaster = false;
             _lastOn = false;
+            _syncGen++;
+            _pendingGen = 0;
             _stateSig = "";
             _loggedSig = "";
             _activeWorldId = 0;
@@ -130,6 +138,8 @@ internal static class Injector
         if (newWorld)
         {
             _activeWorldId = wid;
+            _syncGen++;
+            _pendingGen = 0;
             _stateSig = "";
             _loggedSig = "";
             ClearCallbackBind();
@@ -149,6 +159,8 @@ internal static class Injector
     {
         if (!_preDisaster) return;
         _preDisaster = false;
+        _syncGen++;
+        _pendingGen = 0;
         DetachWebView();
         ClearCallbackBind();
         _stateSig = "NotPreDisaster";
@@ -177,7 +189,7 @@ internal static class Injector
         if (!_preDisaster || !PreDisasterLootPlugin.Enabled.Value) return;
 
         AttachWebView();
-        BindCoreUiCallback();
+        if (!BindCoreUiCallback()) return;
 
         LootContext ctx = null;
         LootAvail avail;
@@ -211,25 +223,23 @@ internal static class Injector
             PreDisasterLootPlugin.Log.LogInfo("[PdlLoot] 状态 " + diag);
         }
 
+        int gen = ++_syncGen;
+        _pendingGen = gen;
+        _pendingSig = sig;
+        _pendingOn = on;
         var stateArg = "{\"on\":" + Bool(on) + ",\"diag\":\"" + JsEscape(diag) + "\"}";
         var script =
-            "(function(){var f=document.getElementById('CoreUI0');" +
-            "if(!f||!f.contentWindow)return 0;" +
-            "var w=f.contentWindow;var r=1;" +
-            "if(!w.__PdlInstalled){w.eval(" + _pageJsJson + ");r=2;}" +
+            "(function(){try{var f=document.getElementById('CoreUI0');" +
+            "if(!f||!f.contentWindow)return;" +
+            "var w=f.contentWindow;" +
+            "if(!w.document||!w.document.body||w.location.href==='about:blank')return;" +
+            "if(!w.__PdlInstalled){w.eval(" + _pageJsJson + ");}" +
             "if(typeof w.__pdlState==='function')w.__pdlState(" + stateArg + ");" +
-            "return r;})()";
+            "if(window.vuplex&&window.vuplex.postMessage)window.vuplex.postMessage('3\\x1ECoreUI0\\x1E" + MsgType + "\\x1E{\"ack\":1,\"gen\":" + gen + "}');" +
+            "}catch(e){}})()";
         try
         {
-            web.ExecuteJavaScript(script, DelegateSupport.ConvertDelegate<Il2CppSystem.Action<string>>(
-                new Action<string>(s =>
-                {
-                    if (s == "1" || s == "2")
-                    {
-                        _stateSig = sig;
-                        _lastOn = on;
-                    }
-                })));
+            web.ExecuteJavaScript(script, null);
         }
         catch (Exception e) { WarnOnce(ref _warnInstall, "注入异常", e); }
     }
@@ -253,6 +263,8 @@ internal static class Injector
 
     private static void DetachWebView()
     {
+        _syncGen++;
+        _pendingGen = 0;
         if (_webView == null || _webMessageHandler == null)
         {
             _webView = null;
@@ -264,25 +276,31 @@ internal static class Injector
         _webViewPtr = IntPtr.Zero;
     }
 
-    private static void BindCoreUiCallback()
+    private static bool BindCoreUiCallback()
     {
+        bool pagePresent = false;
         try
         {
-            if (!BaseSingleton<ReduxUISystem>.IsInstanceCreated) return;
+            if (!BaseSingleton<ReduxUISystem>.IsInstanceCreated) return false;
             var map = BaseSingleton<ReduxUISystem>.Instance?.GetWebUILayer()?.PageMap;
-            if (map == null || !map.TryGetValue("CoreUI0", out var vm) || vm == null) return;
-            if (vm.Pointer == _boundVmPtr && _coreUiCallbackBound) return;
+            if (map == null || !map.TryGetValue("CoreUI0", out var vm) || vm == null) return false;
+            pagePresent = true;
+            if (vm.Pointer == _boundVmPtr && _coreUiCallbackBound
+                && vm.callbackMap != null && vm.callbackMap.ContainsKey(MsgType))
+                return true;
 
             _coreUiCallbackHandler ??= DelegateSupport.ConvertDelegate<Il2CppSystem.Action<string>>(
                 new Action<string>(OnLootMessage));
             vm.RegisterCallback(MsgType, _coreUiCallbackHandler);
             _boundVmPtr = vm.Pointer;
             _coreUiCallbackBound = true;
+            return true;
         }
         catch (Exception e)
         {
             _coreUiCallbackBound = false;
             WarnOnce(ref _warnHook, "CoreUI0 回调绑定异常（已切消息兜底）", e);
+            return pagePresent;
         }
     }
 
@@ -300,12 +318,16 @@ internal static class Injector
         char kind = msg[0];
         if (kind == '2' && msg.StartsWith(CoreUiReadyPrefix, StringComparison.Ordinal))
         {
+            _syncGen++;
+            _pendingGen = 0;
             ClearCallbackBind();
             ScheduleSync(true);
             return;
         }
         if (kind == '1')
         {
+            _syncGen++;
+            _pendingGen = 0;
             ClearCallbackBind();
             ScheduleSync(true);
             return;
@@ -319,10 +341,34 @@ internal static class Injector
     private static void OnLootMessage(string json)
     {
         if (!_preDisaster || !PreDisasterLootPlugin.Enabled.Value || string.IsNullOrEmpty(json)) return;
+        if (json.IndexOf("\"ack\"", StringComparison.Ordinal) >= 0)
+        {
+            if (_pendingGen > 0 && ExtractInt(json, "gen") == _pendingGen)
+            {
+                _stateSig = _pendingSig;
+                _lastOn = _pendingOn;
+            }
+            return;
+        }
         if (json.IndexOf("\"run\"", StringComparison.Ordinal) >= 0)
             LootEngine.Enqueue(LootReq.Run);
         else if (json.IndexOf("\"scan\"", StringComparison.Ordinal) >= 0)
             LootEngine.Enqueue(LootReq.Scan);
+    }
+
+    private static int ExtractInt(string json, string field)
+    {
+        var tag = "\"" + field + "\"";
+        int p = json.IndexOf(tag, StringComparison.Ordinal);
+        if (p < 0) return 0;
+        int c = json.IndexOf(':', p + tag.Length);
+        if (c < 0) return 0;
+        int s = c + 1;
+        while (s < json.Length && (char.IsWhiteSpace(json[s]) || json[s] == '"')) s++;
+        int v = 0;
+        bool any = false;
+        while (s < json.Length && char.IsDigit(json[s])) { v = v * 10 + (json[s] - '0'); s++; any = true; }
+        return any ? v : 0;
     }
 
     private static bool IsPreDisasterNow()
@@ -388,11 +434,10 @@ internal static class Injector
             var web = GetWebView();
             if (web == null) return;
             var js =
-                "(function(){try{var f=document.getElementById('CoreUI0');if(!f||!f.contentWindow)return 0;" +
-                "var w=f.contentWindow;if(!w.__PdlInstalled)return 0;if(typeof w." + func + "!=='function')return 1;" +
-                "w." + func + "(" + args + ");return 2;}catch(e){return 1}})()";
-            web.ExecuteJavaScript(js, DelegateSupport.ConvertDelegate<Il2CppSystem.Action<string>>(
-                new Action<string>(s => { if (s == "1") WarnOnce(ref _warnPush, "推送失败: " + func, null); })));
+                "(function(){try{var f=document.getElementById('CoreUI0');if(!f||!f.contentWindow)return;" +
+                "var w=f.contentWindow;if(!w.__PdlInstalled||typeof w." + func + "!=='function')return;" +
+                "w." + func + "(" + args + ");}catch(e){}})()";
+            web.ExecuteJavaScript(js, null);
         }
         catch (Exception e) { WarnOnce(ref _warnPush, "推送异常: " + func, e); }
     }

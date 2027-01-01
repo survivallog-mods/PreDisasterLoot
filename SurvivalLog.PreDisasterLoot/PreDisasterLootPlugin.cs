@@ -15,7 +15,7 @@ public sealed class PreDisasterLootPlugin : BasePlugin
 {
     public const string Guid = "com.local.survivallog.predisasterloot";
     public const string Name = "PreDisasterLoot";
-    public const string Version = "1.0.0";
+    public const string Version = "1.0.1";
 
     internal static new ManualLogSource Log;
     internal static ConfigEntry<bool> Enabled;
